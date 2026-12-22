@@ -14,6 +14,7 @@ export interface ComponentProps {
     radius: number
     formation: number
     energy: number
+    generating: number
     deformation: number
     drift: number
     vapor: number
@@ -38,13 +39,14 @@ export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineSh
     name: 'PresenceOrb',
     role: 'generator',
     category: 'Interactive',
-    description: 'Continuously moving, shaded organic sphere with a diffuse cloud state and flowing vapor drawn toward up to three targets.',
+    description: 'Continuously moving, volumetric optical sphere with refracted caustics, prismatic dispersion, magnetic silhouette deformation, and dual-layer energy tendrils drawn toward attractors.',
     animatedTime: {speed: 'speed'},
     props: {
         center: {default: {x: 0.47, y: 0.52}, transform: transformPosition, ui: {type: 'position', label: 'Center', group: 'Position'}},
         radius: {default: 0.16, description: 'Radius as a fraction of canvas height.', ui: {type: 'range', min: 0.01, max: 0.5, step: 0.005, label: 'Radius', group: 'Shape'}},
         formation: {default: 1, description: 'Zero is a diffuse cloud; one is a shaded sphere.', ui: {type: 'range', min: 0, max: 1, step: 0.01, label: 'Formation', group: 'Shape'}},
         energy: {default: 0, description: 'Broad surface illumination and bloom, independent of continuous idle motion.', ui: {type: 'range', min: 0, max: 1, step: 0.01, label: 'Energy', group: 'Light'}},
+        generating: {default: 0, description: 'Ramps internal plasma turbulence, brightness, and inward gravitational pull during generation.', ui: {type: 'range', min: 0, max: 1, step: 0.01, label: 'Generating', group: 'Animation'}},
         deformation: {default: 1, ui: {type: 'range', min: 0, max: 2, step: 0.01, label: 'Undulation', group: 'Shape'}},
         drift: {default: 1, ui: {type: 'range', min: 0, max: 2, step: 0.01, label: 'Drift', group: 'Animation'}},
         vapor: {default: 1, ui: {type: 'range', min: 0, max: 2, step: 0.01, label: 'Vapor', group: 'Light'}},
@@ -78,52 +80,95 @@ export function presenceOrbSource(suffixes: readonly string[] = ['A', 'B', 'C'],
         beamBend: i => (((i * .56984 + .73) % 1) * 2 - 1) * .35,
         beamCurl: i => .4 + ((i * .43829 + .32) % 1) * 1.2,
     }
+    const loopCount = dynamic ? `min(i32(attractorCount), ${suffixes.length})` : `${suffixes.length}`
     return String.raw`
         let t = time + phase;
         let solid = clamp(formation, 0.0, 1.0);
         let power = clamp(energy, 0.0, 1.0);
+        let gen = clamp(generating, 0.0, 1.0);
         let unit = max(radius, 0.0001);
-        let motion = vec2f(sin(t * 0.53) + 0.4 * sin(t * 0.93), cos(t * 0.47) - 0.4 * sin(t * 0.7)) * 0.055 * drift;
+        let motion = vec2f(sin(t * 0.53) + 0.4 * sin(t * 0.93), cos(t * 0.47) - 0.4 * sin(t * 0.7)) * 0.055 * drift * (1.0 - gen * 0.35);
         let q0 = (uv - center) * vec2f(aspect, 1.0) / unit - motion;
         let q = q0 * vec2f(1.0, 1.0 - 0.035 * cos(t * 0.53) * deformation);
         let angle = atan2(q.y, q.x);
-        let distortion = deformation * (0.040 * sin(2.0 * angle + t * 1.40) + 0.023 * cos(3.0 * angle - t * 0.86) + 0.012 * sin(angle + t * 0.91));
-        let bodyRadius = 1.0 + distortion + 0.009 * sin(t * 1.3);
         let distance = length(q);
+        let qDir = select(vec2f(1.0, 0.0), q / distance, distance > 0.0001);
+
+        let targets = array<vec2f, ${suffixes.length}>(${suffixes.map(s => 'target' + s).join(', ')});
+        let weights = array<f32, ${suffixes.length}>(${suffixes.map(s => 'strength' + s).join(', ')});
+        let lightWeights = array<f32, ${suffixes.length}>(${suffixes.map(s => 'light' + s).join(', ')});
+        ${dynamic ? `let responses = array<f32, ${suffixes.length}>(${suffixes.map(s => 'response' + s).join(', ')});
+        let scales = array<f32, ${suffixes.length}>(${suffixes.map(s => 'scale' + s).join(', ')});` : ''}
+        ${Object.entries(beamDefaults).map(([name, value]) => `let ${name}s = array<f32, ${suffixes.length}>(${suffixes.map((s, i) => dynamic ? name + s : value(i).toFixed(6)).join(', ')});`).join('\n')}
+        ${dynamic ? `let targetSizes = array<vec2f, ${suffixes.length}>(${suffixes.map(s => `vec2f(targetWidth${s}, targetHeight${s})`).join(', ')});
+        let targetCorners = array<f32, ${suffixes.length}>(${suffixes.map(s => 'targetCorner' + s).join(', ')});` : ''}
+
+        // Magnetic silhouette bulge: active attractors physically pull and deform
+        // the orb boundary toward them, intensifying with response and generating.
+        var magneticBulge = 0.0;
+        let activeCount = ${loopCount};
+        if (solid > 0.0) {
+            for (var i = 0; i < activeCount; i++) {
+                let bResp = ${dynamic ? 'clamp(responses[i], -1.0, 1.0)' : '0.0'};
+                let bScale = ${dynamic ? 'clamp(scales[i], 0.0, 1.3)' : '1.0'};
+                let bWeight = clamp(weights[i], 0.0, 1.0) * clamp(bScale, 0.0, 1.25);
+                if (bWeight <= 0.0001) { continue; }
+                let bDest = (targets[i] - center) * vec2f(aspect, 1.0) / unit - motion;
+                let bLen = length(bDest);
+                if (bLen <= 0.001) { continue; }
+                let bDir = bDest / bLen;
+                let bFacing = max(0.0, dot(qDir, bDir));
+                let responseBoost = 1.0 + abs(bResp) * 1.15 + max(bResp, 0.0) * 0.45 + gen * 0.35;
+                let proximity = clamp(2.5 / max(bLen, 1.05), 0.55, 1.55);
+                magneticBulge += bWeight * pow(bFacing, 4.0) * 0.135 * responseBoost * proximity;
+            }
+        }
+
+        let tFlow = t * (1.0 + gen * 0.90);
+        let distortion = deformation * (
+            0.040 * sin(2.0 * angle + tFlow * 1.40)
+            + 0.023 * cos(3.0 * angle - tFlow * 0.86)
+            + 0.012 * sin(angle + tFlow * 0.91)
+            + gen * 0.026 * sin(5.0 * angle - t * 3.4)
+        );
+        let genPull = -gen * (0.042 + 0.024 * sin(t * 4.2));
+        let bodyRadius = 1.0 + distortion + 0.009 * sin(t * 1.3) + genPull + min(magneticBulge, 0.28) * solid;
         let signedDistance = distance - bodyRadius;
-        let edgeSoftness = 0.022 + (1.0 - solid) * 0.24;
+        let edgeSoftness = 0.020 + (1.0 - solid) * 0.24;
         let coverage = 1.0 - smoothstep(-edgeSoftness, edgeSoftness, signedDistance);
-        let radial = min(distance / bodyRadius, 1.0);
+        let radial = min(distance / max(bodyRadius, 0.01), 1.0);
         let depth = sqrt(max(0.0, 1.0 - radial * radial));
 
-        // A continuously rotating material coordinate on a convex surface.
-        // The normal has a depth component across the entire face, not a ring mask.
+        // Continuously rotating optical coordinate on the deformed convex sphere.
         let surface = normalize(vec3f(q / max(bodyRadius, 0.01), depth + 0.001));
-        let rotation = t * 0.19;
-        let material = vec3f(surface.x * cos(rotation) + surface.z * sin(rotation), surface.y, surface.z * cos(rotation) - surface.x * sin(rotation));
-        let curls = sin(material.x * 3.8 + material.y * 2.1 + t * 0.36) * cos(material.y * 3.2 - material.z * 2.7 - t * 0.21);
-        let pink = vec3f(0.93, 0.28, 0.52);
-        let cyan = vec3f(0.30, 0.64, 0.88);
-        let amber = vec3f(0.88, 0.51, 0.22);
-        let violet = vec3f(0.39, 0.32, 0.68);
-        let spectralPhase = angle + colorPhase - 0.25 * sin(t * 0.43) + 0.40 * curls + depth * 0.3 * sin(t * 0.7 + angle * 2.0);
-        let hueA = 0.5 + 0.5 * sin(spectralPhase + 2.3 + 0.32 * sin(t * 0.62));
-        let hueB = 0.5 + 0.5 * sin(spectralPhase + 0.3 + 0.28 * cos(t * 0.52));
-        let spectrum = mix(mix(pink, cyan, pow(hueA, 2.0)), amber, pow(hueB, 6.0) * 0.8);
+        let rotation = t * (0.21 + gen * 0.38);
+        let cRot = cos(rotation);
+        let sRot = sin(rotation);
+        let material = vec3f(surface.x * cRot + surface.z * sRot, surface.y, surface.z * cRot - surface.x * sRot);
+        let curls = sin(material.x * 3.8 + material.y * 2.1 + tFlow * 0.36) * cos(material.y * 3.2 - material.z * 2.7 - tFlow * 0.21);
 
-        // The unformed state is a luminous volume. Three broad, advected lobes
-        // overlap; no photograph or reference pixels are sampled by this shader.
+        // Rich volumetric caustic palette: magenta, electric cyan, solar amber, soft violet.
+        let pink = vec3f(0.96, 0.24, 0.58);
+        let cyan = vec3f(0.18, 0.78, 1.0);
+        let amber = vec3f(1.0, 0.60, 0.18);
+        let violet = vec3f(0.48, 0.30, 0.90);
+        let spectralPhase = angle + colorPhase - 0.25 * sin(tFlow * 0.43) + 0.42 * curls + depth * 0.32 * sin(tFlow * 0.7 + angle * 2.0);
+        let hueA = 0.5 + 0.5 * sin(spectralPhase + 2.3 + 0.32 * sin(tFlow * 0.62));
+        let hueB = 0.5 + 0.5 * sin(spectralPhase + 0.3 + 0.28 * cos(tFlow * 0.52));
+        let spectrum = mix(mix(pink, cyan, pow(hueA, 2.0)), amber, pow(hueB, 5.0) * 0.85);
+
+        // Unformed cloud state: luminous advected volumetric lobes.
         var cloud = vec3f(0.0);
         if (solid < 1.0) {
-            let cloudQ = q * 0.82 + vec2f(0.11 * sin(t * 0.41 + q.y), 0.10 * cos(t * 0.33 + q.x));
-            let cloudA = cloudQ - vec2f(-0.50 + 0.12 * sin(t * 0.25), 0.26);
-            let cloudB = cloudQ - vec2f(0.37, 0.32 + 0.12 * cos(t * 0.29));
+            let cloudQ = q * 0.82 + vec2f(0.11 * sin(tFlow * 0.41 + q.y), 0.10 * cos(tFlow * 0.33 + q.x));
+            let cloudA = cloudQ - vec2f(-0.50 + 0.12 * sin(tFlow * 0.25), 0.26);
+            let cloudB = cloudQ - vec2f(0.37, 0.32 + 0.12 * cos(tFlow * 0.29));
             let cloudC = cloudQ - vec2f(0.0, -0.53);
             let cloudD = cloudQ - vec2f(-0.30, 0.80);
-            cloud = vec3f(0.18, 0.10, 0.025) * exp(-dot(cloudA, cloudA) * 1.35)
-                + vec3f(0.025, 0.105, 0.14) * exp(-dot(cloudB, cloudB) * 1.3)
-                + vec3f(0.16, 0.04, 0.19) * exp(-dot(cloudC, cloudC) * 1.25)
-                + vec3f(0.08, 0.07, 0.02) * exp(-dot(cloudD, cloudD) * 1.4);
+            cloud = vec3f(0.24, 0.12, 0.04) * exp(-dot(cloudA, cloudA) * 1.35)
+                + vec3f(0.04, 0.16, 0.22) * exp(-dot(cloudB, cloudB) * 1.3)
+                + vec3f(0.22, 0.06, 0.26) * exp(-dot(cloudC, cloudC) * 1.25)
+                + vec3f(0.11, 0.09, 0.04) * exp(-dot(cloudD, cloudD) * 1.4);
         }
 
         var directedLight = vec3f(0.0);
@@ -132,104 +177,151 @@ export function presenceOrbSource(suffixes: readonly string[] = ['A', 'B', 'C'],
         var depletion = 0.0;
         var liftedLight = vec3f(0.0);
         ${dynamic ? 'var targetPaint = vec4f(0.0);' : ''}
-        let targets = array<vec2f, ${suffixes.length}>(${suffixes.map(s => 'target' + s).join(', ')});
-        let weights = array<f32, ${suffixes.length}>(${suffixes.map(s => 'strength' + s).join(', ')});
-        let lightWeights = array<f32, ${suffixes.length}>(${suffixes.map(s => 'light' + s).join(', ')});
-        ${dynamic ? `let responses = array<f32, ${suffixes.length}>(${suffixes.map(s => 'response' + s).join(', ')});` : ''}
-        ${Object.entries(beamDefaults).map(([name, value]) => `let ${name}s = array<f32, ${suffixes.length}>(${suffixes.map((s, i) => dynamic ? name + s : value(i).toFixed(6)).join(', ')});`).join('\n')}
-        ${dynamic ? `let targetSizes = array<vec2f, ${suffixes.length}>(${suffixes.map(s => `vec2f(targetWidth${s}, targetHeight${s})`).join(', ')});
-        let targetCorners = array<f32, ${suffixes.length}>(${suffixes.map(s => 'targetCorner' + s).join(', ')});` : ''}
-        // This loop evaluates active analytic vapor fields on the GPU. It does
-        // not read or process any GIF, image or frame data.
-        for (var i = 0; i < ${dynamic ? `min(i32(attractorCount), ${suffixes.length})` : suffixes.length}; i++) {
+
+        // Evaluate active analytic energy tendrils, surface extraction swirls,
+        // contact-absorption halos, and frosted glass pill SDFs on the GPU.
+        for (var i = 0; i < activeCount; i++) {
             let response = ${dynamic ? 'clamp(responses[i], -1.0, 1.0)' : '0.0'};
-            let weight = clamp(weights[i], 0.0, 1.0) * (1.0 + response * 0.32);
-            ${dynamic ? '' : 'if (weight == 0.0) { continue; }'}
+            let scaleFactor = ${dynamic ? 'clamp(scales[i], 0.0, 1.3)' : '1.0'};
+            let weight = clamp(weights[i], 0.0, 1.0) * clamp(scaleFactor, 0.0, 1.25) * (1.0 + abs(response) * 0.35);
+            ${dynamic ? '' : 'if (weight <= 0.0001) { continue; }'}
             let beamPhase = beamPhases[i];
             let beamRate = beamRates[i];
             let beamWidth = beamWidths[i];
             let beamBend = beamBends[i];
             let beamCurl = beamCurls[i];
             let destination = (targets[i] - center) * vec2f(aspect, 1.0) / unit - motion;
-            let targetDistance = max(length(destination), 1.1);
-            let direction = destination / max(length(destination), 0.001);
+            let rawDestLen = length(destination);
+            let targetDistance = max(rawDestLen, 1.1);
+            let direction = destination / max(rawDestLen, 0.001);
             let perpendicular = vec2f(-direction.y, direction.x);
             let along = dot(q, direction);
             let across = dot(q, perpendicular);
-            let hue = pow(0.5 + 0.5 * sin(t * (0.75 + beamRate * 0.45) + beamPhase - 0.46), 6.0);
+            let hue = pow(0.5 + 0.5 * sin(t * (0.75 + beamRate * 0.45) + beamPhase - 0.46), 5.0);
             let redShift = 0.5 + 0.5 * sin(t * 1.9 + beamPhase);
-            let warmLight = mix(vec3f(0.95, 0.48, 0.91), vec3f(0.94, 0.23, 0.41), redShift * 0.55);
-            let sourceAngle = atan2(direction.y, direction.x) + response * 0.18 + colorPhase - 0.25 * sin(t * 0.43);
-            let sourceBlue = 0.5 + 0.5 * sin(sourceAngle + 2.3 + 0.32 * sin(t * 0.62));
-            let sourceAmber = 0.5 + 0.5 * sin(sourceAngle + 0.3 + 0.28 * cos(t * 0.52));
-            let energizedColor = mix(mix(pink, cyan, pow(sourceBlue, 2.0)), amber, pow(sourceAmber, 6.0) * 0.8);
-            let targetColor = mix(mix(warmLight, cyan, hue), energizedColor, power);
-            ${dynamic ? `// The label surface receives this beam's actual emission color.
-            // Its DOM text and removal control share the same anchored wobble.
-            let halfSize = targetSizes[i] * vec2f(aspect, 1.0) / (2.0 * unit);
-            if (halfSize.x > 0.0 && halfSize.y > 0.0) {
+            let warmLight = mix(vec3f(0.97, 0.45, 0.92), vec3f(0.96, 0.24, 0.45), redShift * 0.55);
+            let sourceAngle = atan2(direction.y, direction.x) + response * 0.18 + colorPhase - 0.25 * sin(tFlow * 0.43);
+            let sourceBlue = 0.5 + 0.5 * sin(sourceAngle + 2.3 + 0.32 * sin(tFlow * 0.62));
+            let sourceAmber = 0.5 + 0.5 * sin(sourceAngle + 0.3 + 0.28 * cos(tFlow * 0.52));
+            let energizedColor = mix(mix(pink, cyan, pow(sourceBlue, 2.0)), amber, pow(sourceAmber, 5.0) * 0.85);
+            let targetColor = mix(mix(warmLight, cyan, hue), energizedColor, clamp(power + gen * 0.5, 0.0, 1.0));
+            ${dynamic ? `// Frosted glass pill SDF with directional orb-facing inner-bevel specular
+            // highlight, soft glass tint, and per-attractor scale for pop-in/retract.
+            let halfSize = targetSizes[i] * vec2f(aspect, 1.0) / (2.0 * unit) * scaleFactor;
+            if (halfSize.x > 0.001 && halfSize.y > 0.001 && scaleFactor > 0.01) {
                 let pillPoint = (uv - targets[i]) * vec2f(aspect, 1.0) / unit;
-                let rotation = response * 0.12217305;
-                let local = vec2f(cos(rotation) * pillPoint.x + sin(rotation) * pillPoint.y,
-                    -sin(rotation) * pillPoint.x + cos(rotation) * pillPoint.y)
+                let pillRot = response * 0.12217305;
+                let cPill = cos(pillRot);
+                let sPill = sin(pillRot);
+                let local = vec2f(cPill * pillPoint.x + sPill * pillPoint.y,
+                    -sPill * pillPoint.x + cPill * pillPoint.y)
                     / vec2f(1.0 + response * 0.065, 1.0 - response * 0.045);
-                let corner = min(targetCorners[i] / unit, min(halfSize.x, halfSize.y));
+                let corner = min((targetCorners[i] / unit) * scaleFactor, min(halfSize.x, halfSize.y));
                 let rounded = abs(local) - halfSize + vec2f(corner);
                 let pillDistance = length(max(rounded, vec2f(0.0))) + min(max(rounded.x, rounded.y), 0.0) - corner;
                 let pixel = 1.0 / (viewport.y * unit);
                 let fill = 1.0 - smoothstep(-pixel, pixel, pillDistance);
                 let incidence = clamp(weight * lightWeights[i] * solid, 0.0, 1.0);
-                let tint = mix(vec3f(0.77, 0.75, 0.80), mix(targetColor, vec3f(0.98), 0.35), incidence * 0.92);
-                let rim = (1.0 - smoothstep(0.0, pixel * 2.0, abs(pillDistance))) * 0.18;
-                let glow = exp(-max(pillDistance, 0.0) * 12.0) * incidence * 0.13 * (1.0 - fill);
-                let alpha = fill + glow;
-                let paint = mix(tint, vec3f(1.0), rim) * fill + targetColor * glow;
+
+                // Exact outward rounded-box SDF gradient in local pill space.
+                let qCorner = max(rounded, vec2f(0.0));
+                let signLocal = vec2f(select(-1.0, 1.0, local.x >= 0.0), select(-1.0, 1.0, local.y >= 0.0));
+                let edgeAxis = select(vec2f(0.0, signLocal.y), vec2f(signLocal.x, 0.0), rounded.x > rounded.y);
+                let gradRaw = select(edgeAxis, qCorner * signLocal, length(qCorner) > 0.0001);
+                let sdfGrad = gradRaw / max(length(gradRaw), 0.0001);
+
+                // Orb-facing direction transformed into local pill coordinates.
+                let orbDir = -direction;
+                let orbDirLocal = vec2f(cPill * orbDir.x + sPill * orbDir.y, -sPill * orbDir.x + cPill * orbDir.y);
+                let orbFacingEdge = max(0.0, dot(sdfGrad, orbDirLocal));
+
+                // Soft frosted glass interior tint with subtle orb-side luminous scatter.
+                let orbSideScatter = smoothstep(-max(halfSize.x, halfSize.y), max(halfSize.x, halfSize.y) * 0.55, dot(local, orbDirLocal));
+                let glassBase = mix(vec3f(0.84, 0.82, 0.89), mix(targetColor, vec3f(0.98, 0.96, 1.0), 0.52), incidence * (0.55 + 0.35 * orbSideScatter));
+                let verticalFrost = mix(1.04, 0.94, clamp(local.y / max(halfSize.y, 0.001) * 0.5 + 0.5, 0.0, 1.0));
+                let tintedGlass = glassBase * verticalFrost;
+
+                // Directional orb-facing inner-bevel specular + top glass catchlight.
+                let bevelWidth = max(pixel * 9.0, min(halfSize.x, halfSize.y) * 0.24);
+                let innerBevel = smoothstep(-bevelWidth, 0.0, pillDistance) * fill;
+                let orbBevelSpec = pow(orbFacingEdge, 2.2) * innerBevel * (0.36 + 0.48 * incidence);
+                let topCatch = pow(max(0.0, dot(sdfGrad, vec2f(-0.22, -0.975))), 2.6) * innerBevel * 0.24;
+
+                // Hairline specular rim, brightest where energy meets the pill.
+                let rimLine = 1.0 - smoothstep(0.0, pixel * 2.2, abs(pillDistance));
+                let rimStrength = rimLine * (0.24 + 0.44 * pow(orbFacingEdge, 1.8) * incidence);
+                let rimColor = mix(vec3f(1.0), mix(targetColor, vec3f(1.0), 0.55), orbFacingEdge * 0.65);
+
+                // Contact-absorption outer halo around the pill, strongest on the orb-facing side.
+                let contactGlow = exp(-max(pillDistance, 0.0) * 10.5) * incidence * (0.14 + 0.24 * pow(orbFacingEdge, 1.5)) * (1.0 - fill);
+
+                let fillOpacity = fill * (0.86 + 0.08 * incidence) * clamp(scaleFactor, 0.0, 1.0);
+                let glassColor = tintedGlass
+                    + mix(targetColor, vec3f(1.0, 0.98, 1.0), 0.58) * orbBevelSpec
+                    + vec3f(1.0) * topCatch;
+                let alpha = clamp(fillOpacity + rimStrength * 0.35 + contactGlow, 0.0, 1.0);
+                let paint = mix(glassColor, rimColor, clamp(rimStrength, 0.0, 1.0)) * fillOpacity
+                    + mix(targetColor, vec3f(1.0, 0.96, 1.0), 0.25) * contactGlow;
                 targetPaint = vec4f(paint + targetPaint.rgb * (1.0 - alpha), alpha + targetPaint.a * (1.0 - alpha));
             }` : ''}
-            if (weight == 0.0) { continue; }
+            if (weight <= 0.0001) { continue; }
+
             if (coverage > 0.0 && solid > 0.0) {
                 let lightAxis = normalize(vec3f(direction, 0.17));
                 let facing = max(0.0, dot(surface, lightAxis));
-                // Diffuse penetration plus grazing-angle scattering fill the
-                // hemisphere that faces the target, with no hard circular outline.
                 let grazing = pow(max(0.0, 1.0 - depth), 1.35);
-                directedLight += targetColor * weight * max(lightWeights[i], 0.0) * (pow(facing, 5.0) * (0.12 + 1.30 * grazing));
-                // The surface feeds the same outward phase. A moving dark wake
-                // follows each lifted streak; the sphere remains a shaded volume.
-                let extractionPulse = 0.5 + 0.5 * sin(-t * beamRate * 3.8 + beamPhase);
-                let sourcePatch = pow(facing, 7.0) * pow(radial, 2.0);
-                depletion += weight * vapor * sourcePatch * (0.20 + 0.24 * extractionPulse);
-                liftedLight += mix(targetColor, vec3f(1.0), 0.25) * weight * vapor * sourcePatch * (0.08 + 0.30 * grazing) * (1.0 - extractionPulse);
+                directedLight += targetColor * weight * max(lightWeights[i], 0.0) * (pow(facing, 4.5) * (0.16 + 1.45 * grazing));
+
+                // Bright surface extraction swirl on the orb where the energy stream detaches.
+                let extractionPulse = 0.5 + 0.5 * sin(-t * (beamRate * 4.2 + gen * 2.5) + beamPhase);
+                let tangent = dot(q / max(bodyRadius, 0.01), perpendicular);
+                let swirlAngle = atan2(tangent, max(0.001, 1.0 - facing)) + t * (2.6 + beamRate * 2.1 + gen * 2.0) + beamPhase;
+                let swirlArms = 0.5 + 0.5 * sin(swirlAngle * 3.0 - radial * 8.5);
+                let sourcePatch = pow(facing, 6.0) * smoothstep(0.32, 0.98, radial);
+                depletion += weight * vapor * sourcePatch * (0.16 + 0.18 * extractionPulse);
+                liftedLight += mix(targetColor, vec3f(1.0, 0.96, 1.0), 0.42) * weight * vapor * sourcePatch
+                    * (0.24 + 0.56 * swirlArms + 0.34 * grazing) * (0.85 + 0.35 * (1.0 - extractionPulse)) * (1.0 + abs(response) * 0.55 + gen * 0.45);
             }
 
-            // A sheet of vapor lifts from an arc of the surface. Its material
-            // coordinate travels outwards and stretches as it approaches the
-            // sink; mottled folds move through it instead of a solid cone or a
-            // chain of independently displaced particle centers.
-            let source = 0.62;
+            // Dual-layer volumetric energy bridge from orb surface to active attractor:
+            // (1) luminous curved core filament with traveling pulses,
+            // (2) soft advected plasma wisps, and
+            // (3) fine micro-sparkle flecks along the stream.
+            let source = 0.68;
             let reach = max(targetDistance - source, 0.4);
             let progress = clamp((along - source) / reach, 0.0, 1.0);
-            let interval = smoothstep(0.38, 0.86, along) * (1.0 - smoothstep(targetDistance, targetDistance + 0.20, along));
+            let interval = smoothstep(0.46, 0.90, along) * (1.0 - smoothstep(targetDistance - 0.04, targetDistance + 0.18, along));
             let outside = 1.0 - coverage * solid;
             if (interval > 0.0 && outside > 0.0) {
-                let travel = log(1.0 + progress * 3.0) * 2.6 - t * beamRate * 3.8 + beamPhase;
-                let bend = beamBend * sin(progress * 3.14159);
-                let width = mix(0.70, 0.18, progress) * (0.72 + 0.28 * beamWidth);
-                let lateral = (across - bend) / width;
+                let pulseDir = mix(1.0, -1.0, smoothstep(0.35, 0.85, gen));
+                let pulseSpeed = (3.4 + beamRate * 2.6) * (1.0 + gen * 0.85);
+                let travel = log(1.0 + progress * 3.0) * 2.6 - t * (beamRate * 3.8 + gen * 2.2) * pulseDir + beamPhase;
+                let sinArc = sin(progress * 3.14159265);
+                let bend = beamBend * sinArc
+                    + 0.085 * sin(progress * 6.2831853 - t * (2.5 + beamRate * 2.0) * pulseDir + beamPhase) * sinArc * (1.0 + abs(response) * 0.75 + gen * 0.65);
+
+                // Layer 1: Luminous curved core filament with traveling energy pulses.
+                let coreOffset = across - bend;
+                let coreWidth = mix(0.095, 0.040, progress) * (0.82 + 0.24 * beamWidth) * (1.0 + gen * 0.22);
+                let coreFilament = exp(-(coreOffset * coreOffset) / max(coreWidth * coreWidth, 0.0004));
+                let pulseWave1 = pow(0.5 + 0.5 * sin(progress * 11.0 - t * pulseSpeed * pulseDir + beamPhase), 4.0);
+                let pulseWave2 = pow(0.5 + 0.5 * sin(progress * 19.0 - t * (pulseSpeed * 1.45) * pulseDir + beamPhase * 2.1), 6.0);
+                let filamentGlow = coreFilament * (0.50 + 0.85 * pulseWave1 + 0.45 * pulseWave2);
+                let filamentColor = mix(targetColor, vec3f(1.0, 0.97, 1.0), clamp(0.52 * coreFilament + 0.28 * pulseWave1, 0.0, 0.88));
+
+                // Layer 2: Soft advected plasma wisps surrounding the core filament.
+                let width = mix(0.68, 0.17, progress) * (0.72 + 0.28 * beamWidth);
+                let lateral = coreOffset / width;
                 let roll = sin(travel * 0.85 + beamPhase + lateral * 0.6);
                 let folded = lateral + (0.18 + 0.12 * beamCurl) * roll;
                 var field = vec2f(travel * 1.1, lateral * 1.35 + beamPhase * 2.7);
                 field += vec2f(0.38 * sin(lateral * 1.7 + travel * 0.6), 0.40 * sin(travel * 0.9 + lateral * 0.8));
                 var density = 0.0;
                 var amplitude = 0.67;
-                // Smooth value noise supplies irregular, advected density. It
-                // modulates a volume, never a polyline or separate bright joins.
                 for (var octave = 0; octave < 2; octave++) {
                     let cell = floor(field);
                     let fraction = fract(field);
                     let blend = fraction * fraction * fraction * (fraction * (fraction * 6.0 - 15.0) + 10.0);
-                    // Compute shared corners in the same arithmetic order on
-                    // both sides of a cell, including at negative coordinates.
                     let corners = vec4f(cell.x, cell.x + 1.0, cell.x, cell.x + 1.0) * 127.1
                         + vec4f(cell.y, cell.y, cell.y + 1.0, cell.y + 1.0) * 311.7;
                     let values = fract(sin(corners) * 43758.5453);
@@ -237,36 +329,128 @@ export function presenceOrbSource(suffixes: readonly string[] = ['A', 'B', 'C'],
                     field = field * 2.03 + vec2f(13.7, 7.9);
                     amplitude *= 0.5;
                 }
-                let veil = exp(-folded * folded * (0.9 + 0.5 * density));
+                let veil = exp(-folded * folded * (0.95 + 0.5 * density));
                 let fold = 0.5 + 0.5 * sin(lateral * 3.1 + density * 4.0 + travel * 0.7);
                 let folds = 0.80 + 0.20 * fold * fold;
-                let fog = smoothstep(0.12, 0.86, density);
-                let dissipation = mix(1.0, 0.22, progress * progress);
-                let volume = veil * (0.015 + 0.70 * fog * fog * folds) * dissipation;
-                plumes += targetColor * weight * vapor * volume * interval * outside * (0.7 + 0.3 * clamp(lightWeights[i], 0.0, 1.0));
+                let fog = smoothstep(0.10, 0.84, density);
+                let dissipation = mix(1.0, 0.34, progress * progress);
+                let wispVolume = veil * (0.04 + 0.78 * fog * fog * folds) * dissipation;
+
+                // Layer 3: Fine micro-sparkle flecks advected along the stream.
+                let sparkCoord = vec2f(
+                    progress * 18.0 - t * (2.6 + beamRate * 1.9) * pulseDir + beamPhase * 3.1,
+                    coreOffset * 14.0 + sin(progress * 7.0 + t * 2.1) * 0.55
+                );
+                let sparkCell = floor(sparkCoord);
+                let sparkFract = fract(sparkCoord) - vec2f(0.5);
+                let sparkHash = fract(sin(dot(sparkCell, vec2f(127.1, 311.7))) * 43758.5453);
+                let sparkJitter = (vec2f(sparkHash, fract(sparkHash * 17.31)) - vec2f(0.5)) * 0.62;
+                let sparkDist = length(sparkFract - sparkJitter);
+                let sparkGate = step(0.75 - gen * 0.14, sparkHash);
+                let sparkTwinkle = 0.5 + 0.5 * sin(t * 8.0 + sparkHash * 42.0);
+                let sparkMask = exp(-coreOffset * coreOffset * 5.8) * sinArc;
+                let microSparks = sparkGate * smoothstep(0.17, 0.02, sparkDist) * sparkTwinkle * sparkMask * 1.35;
+
+                let streamWeight = weight * vapor * interval * outside * (0.72 + 0.28 * clamp(lightWeights[i], 0.0, 1.0));
+                plumes += (targetColor * wispVolume + filamentColor * filamentGlow * 0.92 + mix(targetColor, vec3f(1.0), 0.78) * microSparks) * streamWeight;
             }
+
+            // Glowing contact-absorption halo where the tendril enters each pill + ambient bridge haze.
+            let contactDist = length(q - destination);
+            let contactPulse = 0.86 + 0.14 * sin(t * 4.5 + beamPhase);
+            let contactHalo = (exp(-contactDist * contactDist * 10.5) * 0.34 + exp(-contactDist * contactDist * 38.0) * 0.38) * contactPulse;
             let hazeDistance = q - destination * 0.74;
-            broadGlow += targetColor * weight * exp(-dot(hazeDistance, hazeDistance) * 3.1) * 0.075;
+            let bridgeHaze = exp(-dot(hazeDistance, hazeDistance) * 3.0) * 0.085;
+            broadGlow += mix(targetColor, vec3f(1.0, 0.96, 1.0), 0.30) * weight * vapor * contactHalo * (0.75 + 0.25 * clamp(lightWeights[i], 0.0, 1.0))
+                + targetColor * weight * bridgeHaze;
         }
 
+        // Multi-layered volumetric glass & caustic orb core.
         var body = vec3f(0.0);
         if (coverage > 0.0 && solid > 0.0) {
-            let baseFacing = max(0.0, dot(surface, normalize(vec3f(0.7, -0.55, 0.2))));
-            let fresnel = pow(1.0 - depth, 1.15);
-            let face = vec3f(0.030, 0.021, 0.035) + violet * (0.014 + 0.012 * (curls * 0.5 + 0.5));
-            let ambient = cyan * 0.055 * pow(max(0.0, dot(surface, normalize(vec3f(-0.7, 0.3 * sin(t), 0.1)))), 2.0) * pow(radial, 3.0);
-            let travelingAngle = 1.0 + sin(t * 1.5) * 0.50;
-            let travelingFacing = max(0.0, dot(surface, normalize(vec3f(cos(travelingAngle), sin(travelingAngle), 0.12))));
-            let travelingColor = mix(cyan, amber, 0.5 + 0.5 * sin(t * 1.9));
-            let travelingLight = travelingColor * pow(travelingFacing, 4.0) * pow(1.0 - depth, 0.75) * (1.20 + 0.20 * sin(t * 1.4)) * max(surfaceGlow, 0.0);
-            let restingSurface = face + ambient + spectrum * (0.045 + 0.025 * baseFacing) * pow(radial, 3.0) + directedLight + travelingLight;
-            let litSurface = vec3f(0.18, 0.135, 0.235) + spectrum * (0.30 * pow(radial, 3.5) + 0.44 * fresnel) + directedLight * 0.12;
+            // 1. Spherical lens refraction into 3D domain-warped fBM/curl caustic ribbons.
+            let refractCoord = (q / max(bodyRadius, 0.01)) * (1.0 - depth * 0.42);
+            let vortexAngle = gen * (1.0 - radial * 0.55) * 1.65;
+            let cVor = cos(vortexAngle);
+            let sVor = sin(vortexAngle);
+            let swirlXY = vec2f(refractCoord.x * cVor - refractCoord.y * sVor, refractCoord.x * sVor + refractCoord.y * cVor);
+            let pBase = vec3f(
+                swirlXY.x * cRot + depth * sRot,
+                swirlXY.y,
+                depth * cRot - swirlXY.x * sRot
+            );
+
+            let warpT = t * (0.58 + gen * 1.25);
+            var w3 = pBase * (2.35 + gen * 0.70);
+            w3 += 0.55 * vec3f(
+                sin(w3.y * 1.9 + warpT * 0.90 + w3.z * 1.3),
+                cos(w3.z * 2.1 - warpT * 0.75 + w3.x * 1.4),
+                sin(w3.x * 1.8 + warpT * 0.85 - w3.y * 1.5)
+            );
+            let w3b = w3 * 1.65 + 0.45 * vec3f(
+                cos(w3.z * 2.3 + warpT * 1.10),
+                sin(w3.x * 2.2 - warpT * 0.95),
+                cos(w3.y * 2.0 + warpT * 1.05)
+            );
+
+            let ribbon1 = pow(max(0.0, 1.0 - abs(sin(w3.x * 1.8 + w3.y * 1.4 + warpT * 0.52))), 3.2);
+            let ribbon2 = pow(max(0.0, 1.0 - abs(cos(w3b.y * 1.5 - w3b.z * 1.7 - warpT * 0.65))), 3.5);
+            let ribbon3 = pow(max(0.0, 0.5 + 0.5 * sin(w3.z * 2.4 + w3b.x * 1.3 + colorPhase)), 2.4);
+            let causticMix = (cyan * ribbon1 * 0.68
+                + pink * ribbon2 * 0.62
+                + mix(violet, amber, ribbon3) * (ribbon1 * ribbon2 * 1.25 + 0.30 * ribbon3))
+                * (0.42 + 0.58 * depth);
+
+            // Translucent deep glass volume + glowing inner subsurface core.
+            let glassDepthTint = mix(vec3f(0.055, 0.036, 0.095), vec3f(0.14, 0.085, 0.22), depth * 0.75);
+            let innerCoreGlow = mix(violet, mix(cyan, pink, 0.5 + 0.5 * sin(tFlow * 0.9)), 0.55)
+                * pow(depth, 1.65) * (0.20 + 0.24 * power + 0.36 * gen);
+            let volumetricCore = glassDepthTint + innerCoreGlow + causticMix * (0.48 + 0.40 * power + 0.52 * gen);
+
+            // 2. Prismatic Fresnel chromatic dispersion rim (RGB-offset radial sampling).
+            let rRad = clamp(radial * 0.962, 0.0, 1.0);
+            let bRad = clamp(radial * 1.035, 0.0, 1.0);
+            let rDepth = sqrt(max(0.0, 1.0 - rRad * rRad));
+            let bDepth = sqrt(max(0.0, 1.0 - bRad * bRad));
+            let fresnelRGB = vec3f(
+                pow(max(0.0, 1.0 - rDepth), 2.35),
+                pow(max(0.0, 1.0 - depth), 2.55),
+                pow(max(0.0, 1.0 - bDepth), 2.10)
+            );
+            let rimPalette = mix(vec3f(1.06, 0.90, 1.14), mix(spectrum, vec3f(0.96, 0.94, 1.0), 0.30) * 1.35, 0.72);
+            let prismaticRim = fresnelRGB * rimPalette * (0.48 + 0.42 * power + 0.36 * gen);
+
+            // 3. Crisp directional glass specular highlight + secondary rim bounce.
+            let keyLight = normalize(vec3f(-0.46, -0.58, 0.67));
+            let halfKey = normalize(keyLight + vec3f(0.0, 0.0, 1.0));
+            let specSharp = pow(max(0.0, dot(surface, halfKey)), 52.0) * 0.76;
+            let specBroad = pow(max(0.0, dot(surface, halfKey)), 10.0) * 0.15;
+            let backLight = normalize(vec3f(0.54, 0.62, 0.57));
+            let halfBack = normalize(backLight + vec3f(0.0, 0.0, 1.0));
+            let specBack = pow(max(0.0, dot(surface, halfBack)), 20.0) * 0.22;
+            let specular = vec3f(1.0, 0.98, 1.0) * specSharp
+                + mix(cyan, vec3f(1.0), 0.60) * specBroad
+                + mix(pink, amber, 0.45) * specBack;
+
+            // Traveling orbital surface sheen + target illumination.
+            let travelingAngle = 1.0 + sin(tFlow * 1.5) * 0.50;
+            let travelingFacing = max(0.0, dot(surface, normalize(vec3f(cos(travelingAngle), sin(travelingAngle), 0.14))));
+            let travelingColor = mix(cyan, amber, 0.5 + 0.5 * sin(tFlow * 1.9));
+            let travelingLight = travelingColor * pow(travelingFacing, 4.0) * pow(max(0.0, 1.0 - depth), 0.75) * (0.95 + 0.20 * sin(tFlow * 1.4)) * max(surfaceGlow, 0.0);
+
             let illumination = max(directedLight.r, max(directedLight.g, directedLight.b)) + max(travelingLight.r, max(travelingLight.g, travelingLight.b));
-            let scattering = mix(vec3f(0.9, 0.86, 0.9), spectrum, 0.35) * illumination * 0.28 * exp(-pow(signedDistance / 0.035, 2.0));
-            body = (mix(restingSurface, litSurface, power) * (1.0 - clamp(depletion, 0.0, 0.75)) + liftedLight + scattering * (1.0 - power * 0.8)) * coverage;
+            let sdNorm = signedDistance / 0.042;
+            let subsurfaceBloom = mix(vec3f(0.95, 0.88, 0.98), spectrum, 0.42) * (0.22 + illumination * 0.26 + gen * 0.30) * exp(-(sdNorm * sdNorm));
+            let litBody = (volumetricCore + prismaticRim + directedLight * (0.72 + 0.28 * power) + travelingLight)
+                * (1.0 - clamp(depletion, 0.0, 0.55))
+                + liftedLight + specular + subsurfaceBloom;
+            body = litBody * coverage;
         }
-        let atmosphere = (spectrum * exp(-abs(signedDistance) * 3.2) * power * 0.32
-            + spectrum * exp(-dot(q, q) * 0.92) * power * 0.085) * smoothstep(0.3, 0.9, distance);
+
+        // Soft subsurface outer bloom & prismatic atmosphere corona.
+        let atmoEnergy = 0.24 + power * 0.76 + gen * 0.55;
+        let atmosphere = (spectrum * exp(-abs(signedDistance) * 3.4) * atmoEnergy * 0.34
+            + mix(violet, spectrum, 0.65) * exp(-dot(q, q) * 0.88) * atmoEnergy * 0.11) * smoothstep(0.28, 0.92, distance);
         var rgb = mix(cloud, body + atmosphere + plumes + broadGlow, solid);
 
         // Fine moving luminance grain, strongest where there is visible light.
@@ -298,6 +482,7 @@ export function createPresenceOrbDefinition(capacity = 16): GpuShaderDefinition 
         props['strength' + suffix] = {default: 0}
         props['light' + suffix] = {default: 1}
         props['response' + suffix] = {default: 0}
+        props['scale' + suffix] = {default: 1}
         props['targetWidth' + suffix] = {default: 0}
         props['targetHeight' + suffix] = {default: 0}
         props['targetCorner' + suffix] = {default: 0}
