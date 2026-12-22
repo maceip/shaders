@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>PresenceOrb · reference comparison</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/style.css"></head>
+<body>
+<header><div><h1>PresenceOrb</h1><p>New shared-library shader · reference comparison</p></div><output id="status">Starting WebGPU…</output></header>
+<nav aria-label="Playback controls">
+ <button id="play">Play from beginning</button><button id="pause">Pause</button>
+ <button id="previous" aria-label="Previous frame">←</button>
+ <label>Frame <input id="frame" type="number" min="1" max="439" value="1"> / 439</label>
+ <button id="next" aria-label="Next frame">→</button>
+ <output id="time">0.0 s</output>
+ <label>Scene <select id="scene"><option value="reference">Reference sequence</option><option value="idle">Idle sphere</option><option value="cloud">Diffuse cloud</option><option value="one">One target</option><option value="two">Two targets</option><option value="three">Three targets</option></select></label>
+</nav>
+<input id="scrubber" aria-label="Reference frame" type="range" min="1" max="439" value="1">
+<main>
+ <section><h2>Supplied GIF <small id="reference-label">Frame 1</small></h2><div class="reference-viewport"><canvas id="reference" width="710" height="640"></canvas><img id="reference-playback" alt="Original supplied animation" hidden></div></section>
+ <section><h2>New procedural shader <small id="render-label">Frame 1</small></h2><div class="scene" id="render-scene">
+  <canvas id="shader"></canvas>
+  <div class="style-pill"><span class="style-icon"></span><span><small>Style</small><strong>ChatGPT</strong></span><span class="chevrons">⌃<br>⌄</span></div>
+  <div class="prompt" id="prompt">Describe an image or add a<br>suggestion from the list.</div>
+  <button class="object" id="object-a"><span class="remove">−</span><span>An alligator<br>wearing overalls</span></button>
+  <button class="object" id="object-b"><span class="remove">−</span><span>tutkeu</span></button>
+  <button class="object fantasy" id="object-c"><span class="remove">−</span><span class="fantasy-art"></span><span>Fantasy</span></button>
+  <span class="footer-left">Suggestions</span><span class="footer-right">Show More</span>
+ </div></section>
+</main>
+<p class="explanation">The left pane displays your GIF. The right pane draws the new PresenceOrb shader and HTML controls. In an interactive scene, drag an object: moving wisps leave the orb's surface, accelerate toward the object, and narrow as they enter it. The minus button removes that object; the orb continues moving. Frame controls pause both sides for comparison.</p>
+<p class="review-state">Visual review is incomplete. No similarity percentage is asserted.</p>
+<script type="module" src="/main.js"></script>
+</body></html>

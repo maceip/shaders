@@ -1,0 +1,14 @@
+<!doctype html><meta charset="utf-8"><title>PresenceOrb render-only profile</title>
+<style>body{margin:0;background:black}div{width:710px;height:640px}canvas{display:block;width:100%;height:100%}</style>
+<div><canvas id="shader"></canvas></div>
+<script type="module">
+import {createShader} from '../../packages/js/dist/index.js'
+const shader=await createShader(document.querySelector('canvas'),{components:[{type:'PresenceOrb',id:'presence',props:{
+    speed:1,phase:0,energy:.85,center:{x:.483,y:.522},radius:.164,
+    targetA:{x:.54,y:.83},targetB:{x:.195,y:.45},targetC:{x:.70,y:.32},strengthA:1,strengthB:1,strengthC:1,
+}}]},{disableTelemetry:true})
+if(shader.getFailureReason()) throw new Error(shader.getFailureReason())
+window.presenceState={mode:'three-bare'}
+document.body.dataset.ready='true'
+window.addEventListener('pagehide',()=>shader.destroy())
+</script>

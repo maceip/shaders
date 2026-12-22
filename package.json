@@ -27,6 +27,9 @@
     "vue-tsc": "^2.2.0"
   },
   "scripts": {
+    "dev": "vite examples/preview --host 127.0.0.1 --port 5173 --strictPort",
+    "presence:dev": "vite --config examples/presence/vite.config.mjs",
+    "preview:build": "vite build examples/preview",
     "lib:build": "turbo run shaders#build",
     "test": "pnpm --filter shaders-core test:run",
     "release": "node scripts/release.mjs",
