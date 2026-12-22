@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>PresenceOrb Interactive Playground</title>
+    <style>
+        :root {
+            color-scheme: dark;
+            --bg: #07070c;
+            --surface: rgba(255, 255, 255, 0.06);
+            --surface-hover: rgba(255, 255, 255, 0.12);
+            --border: rgba(255, 255, 255, 0.14);
+            --text: #f3eff8;
+            --muted: #a69db3;
+            --accent: #c49dff;
+        }
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            min-height: 100vh;
+            background: radial-gradient(circle at 50% 25%, #161124 0%, var(--bg) 72%);
+            color: var(--text);
+            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+            display: grid;
+            place-items: center;
+            padding: 24px 16px 40px;
+        }
+        main {
+            width: min(760px, 100%);
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+        }
+        .stage {
+            width: 100%;
+            border-radius: 24px;
+            overflow: hidden;
+            border: 1px solid var(--border);
+            box-shadow: 0 24px 80px rgba(0, 0, 0, 0.55);
+        }
+        .panel {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 20px;
+            padding: 16px;
+            backdrop-filter: blur(18px);
+            -webkit-backdrop-filter: blur(18px);
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+        }
+        .prompt-row {
+            display: flex;
+            gap: 10px;
+        }
+        .prompt-row input {
+            flex: 1;
+            min-width: 0;
+            background: rgba(0, 0, 0, 0.35);
+            border: 1px solid var(--border);
+            border-radius: 999px;
+            padding: 11px 16px;
+            color: var(--text);
+            font: inherit;
+            font-size: 15px;
+            outline: none;
+        }
+        .prompt-row input:focus {
+            border-color: var(--accent);
+        }
+        .btn {
+            border: 1px solid var(--border);
+            background: var(--surface);
+            color: var(--text);
+            border-radius: 999px;
+            padding: 9px 15px;
+            font: inherit;
+            font-size: 13px;
+            font-weight: 550;
+            cursor: pointer;
+            transition: background-color 140ms ease, border-color 140ms ease, transform 120ms ease;
+        }
+        .btn:hover { background: var(--surface-hover); }
+        .btn:active { transform: scale(0.97); }
+        .btn.primary {
+            background: rgba(196, 157, 255, 0.22);
+            border-color: rgba(196, 157, 255, 0.55);
+        }
+        .btn.active {
+            background: rgba(196, 157, 255, 0.28);
+            border-color: rgba(196, 157, 255, 0.72);
+        }
+        .row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            align-items: center;
+        }
+        .section-label {
+            font-size: 12px;
+            color: var(--muted);
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+            margin-right: 4px;
+        }
+        .footer {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            font-size: 12px;
+            color: var(--muted);
+            padding: 0 4px;
+        }
+    </style>
+</head>
+<body>
+    <main>
+        <div class="stage" id="orb-host"></div>
+
+        <section class="panel" aria-label="Playground Controls">
+            <form class="prompt-row" id="prompt-form">
+                <input id="prompt-input" type="text" placeholder="Describe an element to orbit the orb…" autocomplete="off" maxlength="64">
+                <button class="btn primary" type="submit">Add</button>
+            </form>
+
+            <div class="row" id="suggestions" aria-label="Suggestions">
+                <span class="section-label">Ideas</span>
+            </div>
+
+            <div class="row" id="state-controls" aria-label="Orb State">
+                <span class="section-label">State</span>
+                <button class="btn" type="button" data-state="cloud">Cloud</button>
+                <button class="btn" type="button" data-state="idle">Idle</button>
+                <button class="btn active" type="button" data-state="orbiting">Orbiting</button>
+                <button class="btn" type="button" data-state="generating">Generating</button>
+                <button class="btn" type="button" id="pause-btn">Pause</button>
+                <button class="btn" type="button" id="orbit-btn">Orbit: Floating</button>
+            </div>
+        </section>
+
+        <div class="footer">
+            <span id="status-readout">0 elements</span>
+            <span>Drag pills to bend tendrils · Click × to retract</span>
+        </div>
+    </main>
+    <script type="module" src="./playground.js"></script>
+</body>
+</html>
