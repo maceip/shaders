@@ -21,6 +21,7 @@ function getShaderEntries() {
         'utilities/transformations/index': resolve(utilsDir, 'transformations.ts'),
         // The public authoring surface (`shaders/std`): defineShader, wgsl, the vocabulary.
         'std/index': resolve(__dirname, 'src/std/index.ts'),
+        'shaders/PresenceOrb/source': resolve(shaderDir, 'PresenceOrb/source.ts'),
     }
     shaderDirs.forEach(dir => {
         const shaderPath = resolve(shaderDir, dir.name, 'index.ts')
@@ -78,7 +79,12 @@ function generateExports() {
             types: './dist/std/index.d.ts',
             import: './dist/std/index.js',
             require: './dist/std/index.js',
-        }
+        },
+        './PresenceOrb/source': {
+            types: './dist/shaders/PresenceOrb/source.d.ts',
+            import: './dist/shaders/PresenceOrb/source.js',
+            require: './dist/shaders/PresenceOrb/source.js',
+        },
     }
 
     shaderDirs.forEach(dir => {
@@ -297,7 +303,7 @@ export default defineConfig({
             except: ['colorjs.io', /^typegpu(\/|$)/]
         }),
         dts({
-            include: ['src'],
+            include: ['src', 'vite-env.d.ts'],
             beforeWriteFile: (filePath, content) => ({
                 filePath: filePath.replace('/src/', '/'),
                 content,

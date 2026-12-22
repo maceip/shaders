@@ -1,5 +1,5 @@
-import {shaderRendererGPU, createGpuUniformsMap, rootPassthrough} from 'shaders-core'
-import {createPresenceOrbDefinition} from 'shaders-core/PresenceOrb'
+import {createDirectOrbRenderer} from './gpu.js'
+import type {DirectOrbRenderer} from './gpu.js'
 import {
     DEFAULT_CAPACITY,
     MAX_ATTRACTORS,
@@ -141,7 +141,7 @@ export function createPresenceOrb(host: HTMLElement, options: PresenceOrbOptions
     let energySurge = 0
 
     let disposed = false, paused = options.paused ?? false, inView = true, generation = 0
-    let renderer: ReturnType<typeof shaderRendererGPU> | null = null
+    let renderer: DirectOrbRenderer | null = null
     let initialized = false, failed = false
 
     const element = document.createElement('section')
@@ -200,7 +200,7 @@ export function createPresenceOrb(host: HTMLElement, options: PresenceOrbOptions
             if (previous === value) return
             uniformValues.set(name, value)
         }
-        renderer.updateUniformValue('orb', name, value)
+        renderer.setUniform(name, value)
     }
 
     function measureButton(button: HTMLButtonElement): {width: number; height: number; corner: number} {
@@ -677,26 +677,19 @@ export function createPresenceOrb(host: HTMLElement, options: PresenceOrbOptions
         const attempt = ++generation
         initialized = false; failed = false; uniformValues.clear()
         renderer?.cleanup()
-        const next = shaderRendererGPU(); renderer = next
+        const next = createDirectOrbRenderer(capacity); renderer = next
         element.dataset.state = 'loading'; status.hidden = false; status.textContent = 'Starting orb…'
         next.setOnUnavailable(reason => {if (attempt === generation) failure(reason)})
         try {
             await next.initialize({canvas})
             if (disposed || attempt !== generation) {next.cleanup(); return}
             if (next.getFailureReason()) throw new Error(next.getFailureReason()!)
-            const definition = createPresenceOrbDefinition(capacity)
-            const props = Object.fromEntries(Object.entries(definition.props).map(([key, config]) => [key, config.default]))
-            Object.assign(props, {
-                center: {x: ORB_CENTER.x, y: ORB_CENTER.y},
-                radius: 0.16,
-                energy: liveAppearance.energy,
-                formation: liveAppearance.formation,
-                generating: liveAppearance.generating,
-                speed: 0,
-            })
-            const metadata = {blendMode: 'normal' as const, opacity: 1, renderOrder: 0}
-            next.registerNode('root', rootPassthrough.fragment, null, metadata, {}, rootPassthrough)
-            next.registerNode('orb', definition.fragment, 'root', metadata, createGpuUniformsMap(definition, props, 'orb'), definition)
+            next.setUniform('center', {x: ORB_CENTER.x, y: ORB_CENTER.y})
+            next.setUniform('radius', 0.16)
+            next.setUniform('energy', liveAppearance.energy)
+            next.setUniform('formation', liveAppearance.formation)
+            next.setUniform('generating', liveAppearance.generating)
+            next.setUniform('speed', 0)
             initialized = true
             syncUniforms()
             syncTargetSizes()
@@ -804,6 +797,7 @@ export function createPresenceOrb(host: HTMLElement, options: PresenceOrbOptions
             syncUniforms()
             syncTargetSizes()
             if (animate) schedulePhysics()
+            else if (!paused && initialized && !failed) renderer?.renderOnce()
         },
         addAttractor(item) {
             assertAlive()
@@ -833,6 +827,7 @@ export function createPresenceOrb(host: HTMLElement, options: PresenceOrbOptions
                 liveAppearance.energy = targetAppearance.energy
                 liveAppearance.formation = targetAppearance.formation
                 syncUniforms()
+                if (!paused && initialized && !failed) renderer?.renderOnce()
             } else {
                 schedulePhysics()
             }
@@ -851,6 +846,7 @@ export function createPresenceOrb(host: HTMLElement, options: PresenceOrbOptions
                 liveAppearance.energy = targets.energy
                 liveAppearance.generating = targets.generating
                 syncUniforms()
+                if (!paused && initialized && !failed) renderer?.renderOnce()
             } else {
                 schedulePhysics()
             }
